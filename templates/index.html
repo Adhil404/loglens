@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LogLens — Security Log Analysis Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 24px; background: #0f172a; color: #f8fafc; }
+    .container { max-width: 1150px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+    h1 { margin: 0; color: #38bdf8; font-size: 26px; }
+    .subtitle { color: #94a3b8; font-size: 14px; margin-top: 4px; }
+    .upload-box { background: #1e293b; padding: 20px; border-radius: 10px; border: 1px solid #334155; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 24px; }
+    input[type="file"] { color: #cbd5e1; }
+    button { background: #0284c7; color: white; border: none; padding: 10px 18px; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 14px; }
+    button:hover { background: #0369a1; }
+    button.demo-btn { background: #10b981; }
+    button.demo-btn:hover { background: #059669; }
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .stat-card { background: #1e293b; padding: 18px; border-radius: 10px; border: 1px solid #334155; }
+    .stat-label { color: #94a3b8; font-size: 13px; text-transform: uppercase; }
+    .stat-value { font-size: 28px; font-weight: bold; margin-top: 6px; color: #f8fafc; }
+    .stat-value.danger { color: #f87171; }
+    .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; margin-bottom: 24px; }
+    .card { background: #1e293b; padding: 20px; border-radius: 10px; border: 1px solid #334155; }
+    .card h2 { margin-top: 0; font-size: 17px; color: #e2e8f0; border-bottom: 1px solid #334155; padding-bottom: 10px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; font-weight: 600; }
+    .badge { padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; text-transform: uppercase; }
+    .badge.high { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
+    .badge.medium { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
+    code { background: #020617; padding: 2px 6px; border-radius: 4px; color: #38bdf8; font-size: 13px; }
+    #statusMsg { color: #fbbf24; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>LogLens — Security Log Analysis Dashboard</h1>
+        <div class="subtitle">SIEM-Lite Threat Detection &amp; Apache/Nginx Log Analyzer</div>
+      </div>
+    </header>
+
+    <div class="upload-box">
+      <input type="file" id="logFile" accept=".log,.txt" />
+      <button onclick="analyzeUploadedFile()">Analyze Log File</button>
+      <button class="demo-btn" onclick="loadDemoLog()">Load Demo Log</button>
+      <span id="statusMsg"></span>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Lines Processed</div>
+        <div class="stat-value" id="statLines">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Threats Detected</div>
+        <div class="stat-value danger" id="statAlerts">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Malicious IPs</div>
+        <div class="stat-value" id="statIPs">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Source Countries</div>
+        <div class="stat-value" id="statCountries">0</div>
+      </div>
+    </div>
+
+    <div class="charts-grid">
+      <div class="card">
+        <h2>Attacks per Hour (Timeline)</h2>
+        <canvas id="timelineChart"></canvas>
+      </div>
+      <div class="card">
+        <h2>Attacker Locations (GeoIP Country)</h2>
+        <canvas id="geoChart"></canvas>
+      </div>
+    </div>
+
+    <div class="charts-grid">
+      <div class="card">
+        <h2>Top Malicious IPs</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>IP Address</th>
+              <th>Country</th>
+              <th>Alerts</th>
+            </tr>
+          </thead>
+          <tbody id="topAttackersBody">
+            <tr><td colspan="3" style="color:#64748b;">Upload a log file or click "Load Demo Log" to begin.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Attack Categories</h2>
+        <canvas id="typeChart"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Detected Security Alerts</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Line</th>
+            <th>Timestamp</th>
+            <th>IP &amp; Country</th>
+            <th>Attack Type</th>
+            <th>Severity</th>
+            <th>Evidence</th>
+          </tr>
+        </thead>
+        <tbody id="alertsTableBody">
+          <tr><td colspan="6" style="color:#64748b;">No alerts to display yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    let timelineChartInstance = null;
+    let geoChartInstance = null;
+    let typeChartInstance = null;
+
+    async function analyzeUploadedFile() {
+      const fileInput = document.getElementById("logFile");
+      if (!fileInput.files.length) {
+        alert("Please select a .log or .txt file first, or click 'Load Demo Log'.");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("file", fileInput.files[0]);
+      await fetchAndRender("/upload", { method: "POST", body: formData });
+    }
+
+    async function loadDemoLog() {
+      await fetchAndRender("/demo", { method: "POST" });
+    }
+
+    async function fetchAndRender(endpoint, options) {
+      const statusMsg = document.getElementById("statusMsg");
+      statusMsg.textContent = "Streaming log & resolving GeoIP locations...";
+
+      try {
+        const res = await fetch(endpoint, options);
+        const data = await res.json();
+
+        if (!res.ok) {
+          statusMsg.textContent = "Error: " + (data.error || "Failed to analyze log.");
+          return;
+        }
+
+        statusMsg.textContent = `Analyzed: ${data.filename}`;
+        renderDashboard(data);
+      } catch (err) {
+        statusMsg.textContent = "Error: " + err.message;
+      }
+    }
+
+    function renderDashboard(data) {
+      const summary = data.summary;
+      const alerts = data.entries;
+
+      document.getElementById("statLines").textContent = summary.total_lines_read;
+      document.getElementById("statAlerts").textContent = summary.total_alerts;
+      document.getElementById("statIPs").textContent = summary.top_attackers.length;
+      document.getElementById("statCountries").textContent = Object.keys(summary.attacks_by_country || {}).length;
+
+      // 1. Timeline Chart (Attacks per Hour)
+      const hourLabels = Object.keys(summary.attacks_per_hour);
+      const hourValues = Object.values(summary.attacks_per_hour);
+      if (timelineChartInstance) timelineChartInstance.destroy();
+      timelineChartInstance = new Chart(document.getElementById("timelineChart"), {
+        type: "line",
+        data: {
+          labels: hourLabels,
+          datasets: [{
+            label: "Attacks",
+            data: hourValues,
+            borderColor: "#38bdf8",
+            backgroundColor: "rgba(56, 189, 248, 0.2)",
+            fill: true,
+            tension: 0.3
+          }]
+        },
+        options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } }
+      });
+
+      // 2. GeoIP Country Chart
+      const countryLabels = Object.keys(summary.attacks_by_country || {});
+      const countryValues = Object.values(summary.attacks_by_country || {});
+      if (geoChartInstance) geoChartInstance.destroy();
+      geoChartInstance = new Chart(document.getElementById("geoChart"), {
+        type: "bar",
+        data: {
+          labels: countryLabels,
+          datasets: [{
+            label: "Attacks by Country",
+            data: countryValues,
+            backgroundColor: ["#f87171", "#fbbf24", "#34d399", "#60a5fa", "#a78bfa"]
+          }]
+        },
+        options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } }
+      });
+
+      // 3. Attack Categories Doughnut Chart
+      const typeLabels = Object.keys(summary.attacks_by_type);
+      const typeValues = Object.values(summary.attacks_by_type);
+      if (typeChartInstance) typeChartInstance.destroy();
+      typeChartInstance = new Chart(document.getElementById("typeChart"), {
+        type: "doughnut",
+        data: {
+          labels: typeLabels,
+          datasets: [{
+            data: typeValues,
+            backgroundColor: ["#ef4444", "#f59e0b", "#3b82f6", "#8b5cf6", "#10b981"]
+          }]
+        }
+      });
+
+      // 4. Top Attackers Table
+      const attackersBody = document.getElementById("topAttackersBody");
+      attackersBody.innerHTML = summary.top_attackers.map(a => `
+        <tr>
+          <td><code>${a.ip}</code></td>
+          <td>${a.country}</td>
+          <td><strong>${a.attack_count}</strong></td>
+        </tr>
+      `).join("") || '<tr><td colspan="3">No malicious IPs detected.</td></tr>';
+
+      // 5. Detailed Alerts Table
+      const alertsBody = document.getElementById("alertsTableBody");
+      alertsBody.innerHTML = alerts.map(alert => `
+        <tr>
+          <td>${alert.line_number}</td>
+          <td>${alert.timestamp}</td>
+          <td><code>${alert.ip}</code><br><small style="color:#94a3b8;">${alert.country}</small></td>
+          <td>${alert.name}</td>
+          <td><span class="badge ${alert.severity}">${alert.severity}</span></td>
+          <td><code>${escapeHtml(alert.evidence)}</code></td>
+        </tr>
+      `).join("") || '<tr><td colspan="6">No threats found in this log file.</td></tr>';
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text;
+      return div.innerHTML;
+    }
+  </script>
+</body>
+</html>

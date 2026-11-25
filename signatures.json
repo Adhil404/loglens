@@ -1,0 +1,45 @@
+[
+  {
+    "id": "SQLI-001",
+    "type": "sql_injection",
+    "name": "SQL Injection Attempt",
+    "severity": "high",
+    "patterns": [
+      "(?i)('|%27)\\s*(or|and)\\s+\\d+\\s*=\\s*\\d+",
+      "(?i)union\\s+(all\\s+)?select",
+      "(?i)(drop|alter|truncate)\\s+table",
+      "(?i)--\\s*$"
+    ]
+  },
+  {
+    "id": "XSS-001",
+    "type": "xss",
+    "name": "Cross-Site Scripting (XSS)",
+    "severity": "high",
+    "patterns": [
+      "(?i)<\\s*script[^>]*>",
+      "(?i)javascript\\s*:",
+      "(?i)on(error|load|click|mouseover)\\s*="
+    ]
+  },
+  {
+    "id": "TRAV-001",
+    "type": "directory_traversal",
+    "name": "Directory Traversal",
+    "severity": "high",
+    "patterns": [
+      "(\\.\\./|\\.\\.\\\\){2,}",
+      "(?i)/etc/passwd",
+      "(?i)windows/win\\.ini"
+    ]
+  },
+  {
+    "id": "SCAN-001",
+    "type": "malicious_scanner",
+    "name": "Automated Attack Scanner",
+    "severity": "medium",
+    "patterns": [
+      "(?i)(sqlmap|nikto|nmap|wpscan|dirbuster|gobuster)"
+    ]
+  }
+]
