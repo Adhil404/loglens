@@ -4,11 +4,20 @@ import threading
 import tempfile
 import urllib.request
 import json
+from werkzeug.utils import secure_filename
 from flask import Flask, request, jsonify, render_template
 from parser import parse_log_line
 from detector import ThreatDetector
 
 app = Flask(__name__)
+
+# Allow uploads up to 1 GB (1024 MB)
+MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+
+# Cap detailed alert rows kept in JSON/UI so massive attack logs never exhaust RAM or freeze the browser
+MAX_STORED_ALERTS = 2000
+CHUNK_SIZE = 65536  # 64 KB disk write chunks
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SIGNATURES_FILE = os.path.join(BASE_DIR, "signatures.json")
@@ -25,6 +34,11 @@ def handle_404(err):
     if request.path.startswith(("/upload", "/demo", "/status")):
         return jsonify({"error": f"Endpoint not found: {request.path}"}), 404
     return err
+
+
+@app.errorhandler(413)
+def handle_413(err):
+    return jsonify({"error": "File exceeds the maximum 1 GB upload limit."}), 413
 
 
 @app.errorhandler(Exception)
@@ -84,7 +98,9 @@ def run_analysis_job(job_id: str, file_path: str, filename: str, delete_after: b
         parsed_count = 0
         skipped_count = 0
         detected_alerts = []
+        alerts_truncated = False
 
+        # O(1) memory line-by-line stream processing
         with open(file_path, "r", encoding="utf-8", errors="replace") as text_stream:
             for line_number, raw_line in enumerate(text_stream, start=1):
                 total_lines += 1
@@ -92,11 +108,15 @@ def run_analysis_job(job_id: str, file_path: str, filename: str, delete_after: b
                 if parsed_entry:
                     parsed_count += 1
                     alerts = detector.analyze_entry(parsed_entry)
-                    detected_alerts.extend(alerts)
+                    for alert in alerts:
+                        if len(detected_alerts) < MAX_STORED_ALERTS:
+                            detected_alerts.append(alert)
+                        else:
+                            alerts_truncated = True
                 else:
                     skipped_count += 1
 
-                if total_lines % 5000 == 0:
+                if total_lines % 25000 == 0:
                     save_job(job_id, {"job_id": job_id, "status": "processing", "lines_processed": total_lines})
 
         summary = detector.get_summary_report()
@@ -111,6 +131,8 @@ def run_analysis_job(job_id: str, file_path: str, filename: str, delete_after: b
             alert["country"] = lookup_ip_country(alert["ip"])
 
         summary["attacks_by_country"] = country_counts
+        summary["alerts_truncated"] = alerts_truncated
+        summary["max_stored_alerts"] = MAX_STORED_ALERTS
 
         save_job(job_id, {
             "job_id": job_id,
@@ -144,23 +166,52 @@ def home():
 
 @app.route("/upload", methods=["POST"])
 def upload_log_file():
-    if "file" not in request.files:
-        return jsonify({"error": "No file part in request."}), 400
+    # Stream raw binary body in 64 KB chunks directly to disk (handles up to 1 GB in O(1) RAM)
+    raw_name = request.headers.get("X-File-Name", "")
+    if raw_name:
+        filename = secure_filename(raw_name) or "uploaded.log"
+        if not is_allowed_file(filename):
+            return jsonify({"error": "Please upload a valid .log or .txt file."}), 400
 
-    uploaded_file = request.files["file"]
-    if not uploaded_file.filename or not is_allowed_file(uploaded_file.filename):
-        return jsonify({"error": "Please upload a valid .log or .txt file."}), 400
+        temp_fd, temp_path = tempfile.mkstemp(suffix=".log")
+        bytes_written = 0
+        try:
+            with os.fdopen(temp_fd, "wb") as out_file:
+                while True:
+                    chunk = request.stream.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    bytes_written += len(chunk)
+                    if bytes_written > MAX_UPLOAD_BYTES:
+                        raise ValueError("File exceeds the 1 GB limit.")
+                    out_file.write(chunk)
+        except Exception as e:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            return jsonify({"error": str(e)}), 413
 
-    temp_fd, temp_path = tempfile.mkstemp(suffix=".log")
-    os.close(temp_fd)
-    uploaded_file.save(temp_path)
+        if bytes_written == 0:
+            os.remove(temp_path)
+            return jsonify({"error": "Uploaded file is empty."}), 400
+    else:
+        # Fallback for standard FormData uploads
+        if "file" not in request.files:
+            return jsonify({"error": "No file part in request."}), 400
+        uploaded_file = request.files["file"]
+        filename = secure_filename(uploaded_file.filename or "")
+        if not filename or not is_allowed_file(filename):
+            return jsonify({"error": "Please upload a valid .log or .txt file."}), 400
+
+        temp_fd, temp_path = tempfile.mkstemp(suffix=".log")
+        os.close(temp_fd)
+        uploaded_file.save(temp_path)
 
     job_id = uuid.uuid4().hex[:8]
     save_job(job_id, {"job_id": job_id, "status": "queued", "lines_processed": 0})
 
     worker = threading.Thread(
         target=run_analysis_job,
-        args=(job_id, temp_path, uploaded_file.filename, True),
+        args=(job_id, temp_path, filename, True),
         daemon=True,
     )
     worker.start()
@@ -196,4 +247,3 @@ def check_job_status(job_id: str):
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
-    
