@@ -898,6 +898,19 @@
       await startAsyncJob("/demo", { method: "POST" });
     }
 
+    // Safely reads response text before JSON parsing so HTML cold-start/502 pages show a clear message
+    async function parseJsonSafely(res) {
+      const rawText = await res.text();
+      try {
+        return JSON.parse(rawText);
+      } catch (e) {
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error("Render server is waking up from sleep. Wait 15 seconds and try again.");
+        }
+        throw new Error(`Server returned HTTP ${res.status} (non-JSON). Wait a few seconds and retry.`);
+      }
+    }
+
     async function startAsyncJob(endpoint, options) {
       const statusMsg = document.getElementById("statusMsg");
       const jobMeta = document.getElementById("jobMeta");
@@ -907,10 +920,15 @@
 
       try {
         const res = await fetch(endpoint, options);
-        const data = await res.json();
+        const data = await parseJsonSafely(res);
 
         if (!res.ok) {
           statusMsg.textContent = "ERROR — " + (data.error || "Failed to queue job.");
+          return;
+        }
+
+        if (!data.job_id) {
+          statusMsg.textContent = "ERROR — Missing Job ID. Redeploy latest app.py on Render.";
           return;
         }
 
@@ -929,7 +947,13 @@
       const interval = setInterval(async () => {
         try {
           const res = await fetch(`/status/${jobId}`);
-          const data = await res.json();
+          const data = await parseJsonSafely(res);
+
+          if (!res.ok) {
+            clearInterval(interval);
+            statusMsg.textContent = "ERROR — " + (data.error || `HTTP ${res.status}`);
+            return;
+          }
 
           if (data.status === "completed") {
             clearInterval(interval);
@@ -951,7 +975,7 @@
           clearInterval(interval);
           statusMsg.textContent = "POLLING ERROR — " + err.message;
         }
-      }, 500);
+      }, 600);
     }
 
     function renderDashboard(data) {
@@ -1129,10 +1153,14 @@
       document.getElementById("evidenceDrawer").classList.remove("open");
     }
 
-    function copyDrawerIp() {
+    async function copyDrawerIp() {
       if (!currentDrawerIp) return;
-      navigator.clipboard.writeText(currentDrawerIp);
-      alert("Copied IP: " + currentDrawerIp);
+      try {
+        await navigator.clipboard.writeText(currentDrawerIp);
+        alert("Copied IP: " + currentDrawerIp);
+      } catch (err) {
+        prompt("Copy Attacker IP:", currentDrawerIp);
+      }
     }
 
     function exportReport() {
@@ -1173,6 +1201,6 @@
       div.textContent = text;
       return div.innerHTML;
     }
-  </script>
+</script>
 </body>
 </html>
