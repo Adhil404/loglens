@@ -883,22 +883,7 @@
       label.textContent = input.files.length ? input.files[0].name : "Choose .log / .txt file";
     }
 
-    async function analyzeUploadedFile() {
-      const fileInput = document.getElementById("logFile");
-      if (!fileInput.files.length) {
-        alert("Select a .log or .txt file first, or click 'Load Demo Log'.");
-        return;
-      }
-      const formData = new FormData();
-      formData.append("file", fileInput.files[0]);
-      await startAsyncJob("/upload", { method: "POST", body: formData });
-    }
-
-    async function loadDemoLog() {
-      await startAsyncJob("/demo", { method: "POST" });
-    }
-
-    // Safely reads response text before JSON parsing so HTML cold-start/502 pages show a clear message
+    // Safely reads response text before JSON parsing so HTML cold-start/403/502 pages show a clear message
     async function parseJsonSafely(res) {
       const rawText = await res.text();
       try {
@@ -911,12 +896,77 @@
       }
     }
 
+    // Slices files into 5 MB FormData chunks to bypass reverse-proxy 100 MB request limits up to 1 GB
+    async function analyzeUploadedFile() {
+      const fileInput = document.getElementById("logFile");
+      if (!fileInput.files.length) {
+        alert("Select a .log or .txt file first, or click 'Load Demo Log'.");
+        return;
+      }
+
+      const file = fileInput.files[0];
+      const maxBytes = 1024 * 1024 * 1024; // 1 GB
+      if (file.size > maxBytes) {
+        alert("File exceeds the 1 GB maximum limit.");
+        return;
+      }
+
+      const statusMsg = document.getElementById("statusMsg");
+      const jobMeta = document.getElementById("jobMeta");
+      document.getElementById("exportBtn").disabled = true;
+      document.getElementById("exportCsvBtn").disabled = true;
+
+      const chunkSize = 5 * 1024 * 1024; // 5 MB per request
+      const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+      const uploadId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+      try {
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * chunkSize;
+          const end = Math.min(file.size, start + chunkSize);
+          const chunkBlob = file.slice(start, end);
+          const pct = Math.round(((i + 1) / totalChunks) * 100);
+
+          statusMsg.textContent = `UPLOADING — Chunk ${i + 1}/${totalChunks} (${pct}%)...`;
+
+          const formData = new FormData();
+          formData.append("file", chunkBlob, file.name);
+          formData.append("filename", file.name);
+          formData.append("upload_id", uploadId);
+          formData.append("chunk_index", String(i));
+          formData.append("total_chunks", String(totalChunks));
+
+          const res = await fetch("/upload", {
+            method: "POST",
+            body: formData
+          });
+
+          const data = await parseJsonSafely(res);
+          if (!res.ok) {
+            statusMsg.textContent = "ERROR — " + (data.error || "Upload chunk rejected.");
+            return;
+          }
+
+          if (data.job_id) {
+            jobMeta.textContent = `JOB: ${data.job_id} | STATUS: QUEUED`;
+            pollJobStatus(data.job_id);
+          }
+        }
+      } catch (err) {
+        statusMsg.textContent = "ERROR — " + err.message;
+      }
+    }
+
+    async function loadDemoLog() {
+      await startAsyncJob("/demo", { method: "POST" });
+    }
+
     async function startAsyncJob(endpoint, options) {
       const statusMsg = document.getElementById("statusMsg");
       const jobMeta = document.getElementById("jobMeta");
       document.getElementById("exportBtn").disabled = true;
       document.getElementById("exportCsvBtn").disabled = true;
-      statusMsg.textContent = "QUEUING — Uploading stream to background worker...";
+      statusMsg.textContent = "QUEUING — Starting background log scan...";
 
       try {
         const res = await fetch(endpoint, options);
